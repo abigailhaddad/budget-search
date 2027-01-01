@@ -3,6 +3,7 @@
 requests.csv is Table S-3 of the FY 2027 Budget, base discretionary funding in billions.
 subcommittees.csv follows the House Appropriations Committee's jurisdiction list for the 119th Congress: one row for
 each agency and one for each document that goes to a different subcommittee.
+accounts.csv and eliminations.csv come from accounts.py and eliminations.py.
 names.csv gives a title or type where the agency's link text is missing or unclear, and the files left out, with the reason.
 A page that appears word for word in two of an agency's files is indexed once, in the shorter file.
 """
@@ -116,6 +117,13 @@ def main():
     requests = [{**row, **{n: float(row[n]) for n in numbers}} for row in read("requests.csv")]
     if {r["agency"] for r in requests} != {d["agency"] for d in docs}:
         raise SystemExit("requests.csv and the documents do not cover the same agencies")
+    accounts = [{**row, "enacted_2026": int(row["enacted_2026"]), "request_2027": int(row["request_2027"]), "page": int(row["page"] or 0)} for row in read("accounts.csv")]
+    eliminations = [{**row, "page": int(row["page"])} for row in read("eliminations.csv")]
+    ids = {d["id"] for d in docs}
+    if not {r["document"] for r in accounts if r["page"]} | {r["document"] for r in eliminations} <= ids:
+        raise SystemExit("accounts.csv or eliminations.csv names a document that is not on the site")
+    Path("site/accounts.json").write_text(json.dumps(accounts))
+    Path("site/eliminations.json").write_text(json.dumps(eliminations))
     Path("site/requests.json").write_text(json.dumps(requests))
     Path("site/documents.json").write_text(json.dumps(listing, ensure_ascii=False))
     labels = page_labels()

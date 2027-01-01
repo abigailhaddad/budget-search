@@ -7,7 +7,7 @@ const count = document.getElementById("count");
 const results = document.getElementById("results");
 const more = document.getElementById("more");
 
-const [documents, labels, requests] = await Promise.all(["documents.json", "pages.json", "requests.json"].map(async name => {
+const [documents, labels, requests, accounts, eliminations] = await Promise.all(["documents.json", "pages.json", "requests.json", "accounts.json", "eliminations.json"].map(async name => {
   const response = await fetch(name);
   if (!response.ok) throw new Error(`${name} answered ${response.status}`);
   return response.json();
@@ -103,6 +103,95 @@ function requestTable(names) {
   return table;
 }
 
+function pageLink(text, documentId, page) {
+  return element("a", text, { href: `${documents.find(d => d.id === documentId).url}#page=${page}` });
+}
+
+function headRow(names) {
+  const row = element("tr", "");
+  for (const name of names) row.append(element("th", name, { scope: "col" }));
+  return row;
+}
+
+// Programs in an agency's own list. Amounts are printed in millions except where the agency gives none.
+function eliminationSection(name) {
+  const rows = eliminations.filter(r => documents.find(d => d.id === r.document).agency === name);
+  const box = element("section", "", { id: "eliminations" });
+  box.append(element("h2", "Listed by the agency as proposed for elimination"));
+  if (!rows.length) {
+    box.append(element("p", "No list found in these documents."));
+    return box;
+  }
+  for (const id of [...new Set(rows.map(r => r.document))]) {
+    const inList = rows.filter(r => r.document === id);
+    const table = element("table", "", { class: "programs" });
+    const caption = element("caption", "");
+    caption.append(pageLink(documents.find(d => d.id === id).title, id, inList[0].page), element("span", ` \u00b7 ${plural(inList.length, "program")}`));
+    table.append(caption, headRow(["Program", "FY 2026 enacted, millions"]));
+    let group = "";
+    for (const r of inList) {
+      if (r.group !== group) {
+        group = r.group;
+        const row = element("tr", "", { class: "group" });
+        row.append(element("th", group, { scope: "colgroup", colspan: "2" }));
+        table.append(row);
+      }
+      const row = element("tr", "");
+      const program = element("th", "", { scope: "row" });
+      program.append(pageLink(r.program, r.document, r.page));
+      row.append(program, element("td", r.enacted_2026_millions ? `$${Number(r.enacted_2026_millions).toLocaleString("en-US", { maximumFractionDigits: 3 })}` : "not given"));
+      table.append(row);
+    }
+    box.append(table);
+  }
+  return box;
+}
+
+function millions(number) {
+  return `${number < 0 ? "\u2212" : ""}$${Math.abs(number).toLocaleString("en-US")}`;
+}
+
+function accountSection(name) {
+  const box = element("section", "", { id: "accounts" });
+  box.append(element("h2", "Budget accounts"));
+  const table = element("table", "", { class: "accounts" });
+  const caption = element("caption", "All discretionary budget authority, millions. Includes emergency, disaster and infrastructure law funds, so FY 2026 can be far above an agency\u2019s base funding. Some accounts at $0 move to other accounts. \u00b7 ");
+  caption.append(element("a", "Public Budget Database", { href: "https://www.whitehouse.gov/wp-content/uploads/2026/04/budauth_fy2027.xlsx" }));
+  table.append(caption, headRow(["Account", "FY 2026", "FY 2027 request"]));
+  let bureau = "";
+  for (const r of accounts.filter(a => a.agency === name)) {
+    if (r.bureau !== bureau) {
+      bureau = r.bureau;
+      const row = element("tr", "", { class: "group" });
+      row.append(element("th", bureau, { scope: "colgroup", colspan: "3" }));
+      table.append(row);
+    }
+    const row = element("tr", "");
+    const account = element("th", r.page ? "" : r.account, { scope: "row" });
+    if (r.page) account.append(pageLink(r.account, r.document, r.page));
+    row.append(account, element("td", millions(r.enacted_2026)), element("td", millions(r.request_2027)));
+    table.append(row);
+  }
+  box.append(table);
+  return box;
+}
+
+// On the front page, where each agency's list is.
+function eliminationIndex() {
+  const box = element("section", "");
+  box.append(element("h2", "Listed by the agency as proposed for elimination"));
+  const list = element("ul", "", { class: "names" });
+  const agencyOf = r => documents.find(d => d.id === r.document).agency;
+  const listed = tally(eliminations.map(agencyOf));
+  for (const name of agencies.filter(a => listed[a])) {
+    const item = element("li", "");
+    item.append(element("a", name, { href: `?${new URLSearchParams({ agency: name })}#eliminations` }), element("span", ` ${plural(listed[name], "program")}`, { class: "number" }));
+    list.append(item);
+  }
+  box.append(list, element("p", `No list found: ${agencies.filter(a => !listed[a]).join(", ")}`, { class: "none" }));
+  return box;
+}
+
 function browse() {
   const chosen = documents.filter(d => passes(d));
   drawFilters(documents, false);
@@ -120,7 +209,12 @@ function browse() {
   });
   count.textContent = plural(chosen.length, "document");
   // The table is for whole agencies, so a subcommittee or type that takes only part of one hides it.
-  results.replaceChildren(...(subcommittee || type || !names.length ? [] : [requestTable(names)]), ...sections);
+  if (subcommittee || type || !names.length) results.replaceChildren(...sections);
+  else if (agency) {
+    const jump = element("p", "", { class: "jump" });
+    jump.append(element("a", "Proposed for elimination", { href: "#eliminations" }), element("a", "Budget accounts", { href: "#accounts" }));
+    results.replaceChildren(requestTable(names), jump, ...sections, eliminationSection(agency), accountSection(agency));
+  } else results.replaceChildren(requestTable(names), eliminationIndex(), ...sections);
   more.hidden = true;
 }
 
@@ -165,6 +259,7 @@ async function card({ doc, hits }) {
 async function showMore() {
   const mine = turn;
   const shown = results.childElementCount;
+  more.hidden = true; // A second click while these load would add them twice.
   const cards = await Promise.all(groups.slice(shown, shown + DOCUMENTS_PER_LOAD).map(card));
   if (mine !== turn) return;
   results.append(...cards);
@@ -195,4 +290,6 @@ let typing;
 q.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(update, 250); });
 more.addEventListener("click", showMore);
 document.getElementById("form").addEventListener("submit", event => { event.preventDefault(); clearTimeout(typing); update(); });
+const jumpTo = location.hash.slice(1);
 await update();
+if (jumpTo) document.getElementById(jumpTo)?.scrollIntoView();
