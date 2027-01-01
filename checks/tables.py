@@ -51,25 +51,19 @@ with sync_playwright() as p:
     page.wait_for_selector("#cuts")
     print("after a click: scrolled", page.evaluate("scrollY"), "cuts heading at", page.evaluate("Math.round(document.getElementById('cuts').getBoundingClientRect().top)"))
     page.screenshot(path=f"{T}/education.png")
-    for day in ("2026-04-10", "2026-06-15", "2026-09-01", "2026-12-18", date.today().isoformat()):
-        want = sorted(d["title"] for d in docs.values() if d["date"] >= day)
-        page.goto(f"{SITE}?since={day}")
-        page.wait_for_function("document.querySelector('#count').textContent")
-        shown = sorted(page.eval_on_selector_all(".names a", "x=>x.map(a=>a.textContent)"))
-        print("ok " if shown == want and f"since={day}" in page.url else "BAD", "since", day, len(want), page.inner_text("#sinceText"))
-    # Drag the handle by keyboard, in a search, and compare pages with the files' dates.
-    page.goto(f"{SITE}?q=PFAS")
-    page.wait_for_selector("article")
-    before = page.inner_text("#count")
-    page.focus("#since")
-    page.keyboard.press("End")
-    for _ in range(122):
-        page.keyboard.press("ArrowLeft")
-    page.wait_for_timeout(700)
-    limit = page.url.split("since=")[1]
-    late = all(next(d for d in docs.values() if d["url"] == h)["date"] >= limit for h in page.eval_on_selector_all("article h2 a", "x=>x.map(a=>a.getAttribute('href'))"))
-    print("ok " if late else "BAD", "search", before, "-> since", limit, page.inner_text("#count"))
-    page.screenshot(path=f"{T}/slider.png")
+    page.goto(SITE)
+    page.wait_for_selector("#newest")
+    months = page.eval_on_selector_all("#months button", "x=>x.map(b=>[b.dataset.name,Number(b.title.split(': ')[1])])")
+    print("ok " if all(n == sum(d["date"][:7] == m for d in docs.values()) for m, n in months) and sum(n for _, n in months) == len(docs) else "BAD", "month bars", months)
+    for month, _ in months:
+        want = [d["title"] for d in docs.values() if d["date"] >= month + "-01"]
+        page.goto(SITE)
+        page.wait_for_selector("#newest")
+        page.click(f"#months button[data-name='{month}']")
+        page.wait_for_timeout(120)
+        shown = page.eval_on_selector_all(".names a", "x=>x.map(a=>a.textContent)")
+        if sorted(shown) != sorted(want) or f"since={month}-01" not in page.url:
+            print("BAD since", month, len(shown), len(want))
     page.goto(SITE)
     page.wait_for_selector("#newest")
     page.screenshot(path=f"{T}/front.png")
