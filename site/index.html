@@ -18,8 +18,13 @@
   <nav aria-label="Filters">
     <h2>Agency</h2>
     <div id="agencies"></div>
-    <h2>File date</h2>
-    <div id="ages"></div>
+    <h2><label for="since">New or revised since</label></h2>
+    <div id="dates">
+      <output id="sinceText" for="since"></output>
+      <div id="months" aria-hidden="true"></div>
+      <input id="since" type="range" step="1">
+      <p><span id="firstDate"></span><span>Today</span></p>
+    </div>
     <h2>Appropriations subcommittee</h2>
     <div id="subcommittees"></div>
     <h2>Type</h2>

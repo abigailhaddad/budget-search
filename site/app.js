@@ -22,12 +22,22 @@ q.value = asked.get("q") || "";
 let agency = asked.get("agency") || "";
 let subcommittee = asked.get("subcommittee") || "";
 let type = asked.get("type") || "";
-let age = asked.get("age") || "";
-
-// File dates, newest first. A document counts in every age it is within.
-const AGES = { "Past 30 days": 30, "Past 90 days": 90, "Past 6 months": 183 };
-function within(doc, name) {
-  return doc.date >= new Date(Date.now() - AGES[name] * 86400000).toISOString().slice(0, 10);
+// The slider counts days from the oldest file to today. All the way left means every file.
+const DAY = 86400000;
+const firstDate = documents.map(d => d.date).sort()[0];
+const firstDay = Date.parse(firstDate);
+const slider = document.getElementById("since");
+slider.max = Math.floor((Date.now() - firstDay) / DAY);
+slider.value = asked.get("since") ? Math.round((Date.parse(asked.get("since")) - firstDay) / DAY) : 0;
+document.getElementById("firstDate").textContent = shortDate(firstDate);
+function since() {
+  return Number(slider.value) ? new Date(firstDay + slider.value * DAY).toISOString().slice(0, 10) : "";
+}
+function showSince() {
+  const text = since() ? shortDate(since()) : "Any date";
+  document.getElementById("sinceText").textContent = text;
+  slider.setAttribute("aria-valuetext", text);
+  slider.style.setProperty("--at", `${100 * slider.value / slider.max}%`);
 }
 function shortDate(date) {
   return new Date(`${date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
@@ -65,7 +75,7 @@ function passes(doc, skip) {
   return (skip === "agency" || !agency || doc.agency === agency)
     && (skip === "subcommittee" || !subcommittee || doc.subcommittee === subcommittee)
     && (skip === "type" || !type || doc.type === type)
-    && (skip === "age" || !age || within(doc, age));
+    && (skip === "date" || doc.date >= since());
 }
 
 // docs has one entry for each document when browsing and one for each matching page in a search.
@@ -80,12 +90,20 @@ function drawFilters(docs, bars) {
   const inSubcommittee = counts("subcommittee");
   document.getElementById("subcommittees").replaceChildren(
     ...subcommittees.map(name => filterButton(name, inSubcommittee[name] || 0, 0, name === subcommittee, value => { subcommittee = value; })));
-  const anyAge = docs.filter(d => passes(d, "age"));
-  document.getElementById("ages").replaceChildren(
-    ...Object.keys(AGES).map(name => filterButton(name, anyAge.filter(d => within(d, name)).length, 0, name === age, value => { age = value; })));
+  drawMonths(docs.filter(d => passes(d, "date")));
   const ofType = counts("type");
   document.getElementById("types").replaceChildren(
     ...types.map(name => filterButton(name, ofType[name] || 0, 0, name === type, value => { type = value; })));
+}
+
+// One bar a month, placed along the slider, for what the other filters let through.
+function drawMonths(docs) {
+  const perMonth = tally(docs.map(d => d.date.slice(0, 7)));
+  const most = Math.max(...Object.values(perMonth));
+  document.getElementById("months").replaceChildren(...Object.entries(perMonth).map(([month, number]) => {
+    const start = Math.max(0, (Date.parse(`${month}-01`) - firstDay) / DAY);
+    return element("span", "", { class: `${month}-31` >= since() ? "in" : "", style: `left:${100 * start / slider.max}%;width:${100 * 26 / slider.max}%;height:${Math.max(6, 100 * number / most)}%` });
+  }));
 }
 
 function signed(number, text) {
@@ -225,12 +243,12 @@ function browse() {
   const sections = names.map(name => {
     const box = element("section", "", { id: agency ? "documents" : "" });
     const docs = chosen.filter(d => d.agency === name);
-    box.append(element("h2", agency ? "Documents" : name), documentList(age ? docs.sort(newestFirst) : docs));
+    box.append(element("h2", agency ? "Documents" : name), documentList(since() ? docs.sort(newestFirst) : docs));
     return box;
   });
   count.textContent = plural(chosen.length, "document");
   // The tables are for whole agencies, so a filter that takes only part of one hides them.
-  if (subcommittee || type || age || !names.length) results.replaceChildren(...sections);
+  if (subcommittee || type || since() || !names.length) results.replaceChildren(...sections);
   else if (agency) {
     const own = eliminationSection(agency);
     const jump = element("p", "", { class: "jump" });
@@ -297,7 +315,7 @@ async function showMore() {
 async function update() {
   const mine = ++turn;
   const query = q.value.trim();
-  const address = new URLSearchParams(Object.entries({ q: query, agency, subcommittee, type, age }).filter(([, value]) => value)).toString();
+  const address = new URLSearchParams(Object.entries({ q: query, agency, subcommittee, type, since: since() }).filter(([, value]) => value)).toString();
   history.replaceState(null, "", address ? `?${address}` : location.pathname);
   if (!query) return browse();
   const found = (await pagesWithEvery(query)).map(hit => ({ hit, doc: byId[labels[hit.id][0]] }));
@@ -317,6 +335,8 @@ await pagefind.options({ excerptLength: 34 });
 let typing;
 q.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(update, 250); });
 more.addEventListener("click", showMore);
+slider.addEventListener("input", () => { showSince(); clearTimeout(typing); typing = setTimeout(update, 120); });
+showSince();
 document.getElementById("form").addEventListener("submit", event => { event.preventDefault(); clearTimeout(typing); update(); });
 const jumpTo = location.hash.slice(1);
 await update();

@@ -6,7 +6,7 @@ import csv
 import json
 import sys
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date
 from urllib.parse import quote_plus
 
 from playwright.sync_api import sync_playwright
@@ -51,12 +51,28 @@ with sync_playwright() as p:
     page.wait_for_selector("#cuts")
     print("after a click: scrolled", page.evaluate("scrollY"), "cuts heading at", page.evaluate("Math.round(document.getElementById('cuts').getBoundingClientRect().top)"))
     page.screenshot(path=f"{T}/education.png")
-    for name, days in (("Past 30 days", 30), ("Past 90 days", 90), ("Past 6 months", 183)):
-        since = (date.today() - timedelta(days=days)).isoformat()
-        want = sorted(d["title"] for d in docs.values() if d["date"] >= since)
-        page.goto(f"{SITE}?age={quote_plus(name)}")
-        page.wait_for_selector("section")
-        print("ok " if sorted(page.eval_on_selector_all(".names a", "x=>x.map(a=>a.textContent)")) == want else "BAD", name, len(want))
+    for day in ("2026-04-10", "2026-06-15", "2026-09-01", "2026-12-18", date.today().isoformat()):
+        want = sorted(d["title"] for d in docs.values() if d["date"] >= day)
+        page.goto(f"{SITE}?since={day}")
+        page.wait_for_function("document.querySelector('#count').textContent")
+        shown = sorted(page.eval_on_selector_all(".names a", "x=>x.map(a=>a.textContent)"))
+        print("ok " if shown == want and f"since={day}" in page.url else "BAD", "since", day, len(want), page.inner_text("#sinceText"))
+    # Drag the handle by keyboard, in a search, and compare pages with the files' dates.
+    page.goto(f"{SITE}?q=PFAS")
+    page.wait_for_selector("article")
+    before = page.inner_text("#count")
+    page.focus("#since")
+    page.keyboard.press("End")
+    for _ in range(122):
+        page.keyboard.press("ArrowLeft")
+    page.wait_for_timeout(700)
+    limit = page.url.split("since=")[1]
+    late = all(next(d for d in docs.values() if d["url"] == h)["date"] >= limit for h in page.eval_on_selector_all("article h2 a", "x=>x.map(a=>a.getAttribute('href'))"))
+    print("ok " if late else "BAD", "search", before, "-> since", limit, page.inner_text("#count"))
+    page.screenshot(path=f"{T}/slider.png")
+    page.goto(SITE)
+    page.wait_for_selector("#newest")
+    page.screenshot(path=f"{T}/front.png")
     for width_address in ("", "?agency=Environmental+Protection+Agency"):
         page.set_viewport_size({"width": 390, "height": 900})
         page.goto(SITE + width_address)
