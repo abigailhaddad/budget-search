@@ -7,7 +7,7 @@ const count = document.getElementById("count");
 const results = document.getElementById("results");
 const more = document.getElementById("more");
 
-const [documents, labels, requests, accounts, eliminations] = await Promise.all(["documents.json", "pages.json", "requests.json", "accounts.json", "eliminations.json"].map(async name => {
+const [documents, labels, requests, accounts, eliminations, cuts] = await Promise.all(["documents.json", "pages.json", "requests.json", "accounts.json", "eliminations.json", "cuts.json"].map(async name => {
   const response = await fetch(name);
   if (!response.ok) throw new Error(`${name} answered ${response.status}`);
   return response.json();
@@ -22,6 +22,16 @@ q.value = asked.get("q") || "";
 let agency = asked.get("agency") || "";
 let subcommittee = asked.get("subcommittee") || "";
 let type = asked.get("type") || "";
+let age = asked.get("age") || "";
+
+// File dates, newest first. A document counts in every age it is within.
+const AGES = { "Past 30 days": 30, "Past 90 days": 90, "Past 6 months": 183 };
+function within(doc, name) {
+  return doc.date >= new Date(Date.now() - AGES[name] * 86400000).toISOString().slice(0, 10);
+}
+function shortDate(date) {
+  return new Date(`${date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
 let groups = [];  // the current search: one { doc, hits } for each document, most pages first
 let turn = 0;     // a slow earlier search must not overwrite a later one
 
@@ -46,15 +56,16 @@ function filterButton(name, number, widest, pressed, choose) {
   const button = element("button", "", { type: "button", class: number ? "filter" : "filter none", "aria-pressed": pressed });
   button.append(element("span", name), element("span", number.toLocaleString(), { class: "number" }));
   if (widest && number) button.append(element("span", "", { class: "bar", style: `width:${Math.max(1, 100 * number / widest)}%` }));
-  button.addEventListener("click", () => { choose(pressed ? "" : name); update(); });
+  button.addEventListener("click", () => { choose(pressed ? "" : name); window.scrollTo(0, 0); update(); });
   return button;
 }
 
-// Does a document pass the filters? Each list of filters counts what the other two let through, so skip names its own.
+// Does a document pass the filters? Each list of filters counts what the others let through, so skip names its own.
 function passes(doc, skip) {
   return (skip === "agency" || !agency || doc.agency === agency)
     && (skip === "subcommittee" || !subcommittee || doc.subcommittee === subcommittee)
-    && (skip === "type" || !type || doc.type === type);
+    && (skip === "type" || !type || doc.type === type)
+    && (skip === "age" || !age || within(doc, age));
 }
 
 // docs has one entry for each document when browsing and one for each matching page in a search.
@@ -69,6 +80,9 @@ function drawFilters(docs, bars) {
   const inSubcommittee = counts("subcommittee");
   document.getElementById("subcommittees").replaceChildren(
     ...subcommittees.map(name => filterButton(name, inSubcommittee[name] || 0, 0, name === subcommittee, value => { subcommittee = value; })));
+  const anyAge = docs.filter(d => passes(d, "age"));
+  document.getElementById("ages").replaceChildren(
+    ...Object.keys(AGES).map(name => filterButton(name, anyAge.filter(d => within(d, name)).length, 0, name === age, value => { age = value; })));
   const ofType = counts("type");
   document.getElementById("types").replaceChildren(
     ...types.map(name => filterButton(name, ofType[name] || 0, 0, name === type, value => { type = value; })));
@@ -83,21 +97,23 @@ function requestTable(names) {
   const rows = requests.filter(r => names.includes(r.agency)).sort((a, b) => a.percent - b.percent);
   const widest = Math.max(...requests.map(r => Math.abs(r.percent)));
   const table = element("table", "");
-  const caption = element("caption", "Base discretionary funding, billions · ");
-  caption.append(element("a", "Table S\u20133", { href: "https://www.whitehouse.gov/wp-content/uploads/2026/04/budget_fy2027.pdf#page=83" }));
+  const caption = element("caption", "Regular annual funding, in billions. Leaves out mandatory programs such as Medicare and SNAP, emergency and disaster money, and infrastructure law money.");
   const head = element("tr", "");
-  for (const name of ["Agency", "FY 2026 enacted", "FY 2027 request", "Change"]) head.append(element("th", name, { scope: "col" }));
+  for (const name of ["Agency", "FY 2026 enacted", "FY 2027 request", "Change", ...(agency ? [] : ["Cuts and changes named"])]) head.append(element("th", name, { scope: "col" }));
   table.append(caption, head);
   for (const r of rows) {
     const row = element("tr", "");
-    const name = element("th", r.agency, { scope: "row" });
+    const name = element("th", "", { scope: "row" });
+    name.append(agency ? r.agency : element("a", r.agency, { href: `?${new URLSearchParams({ agency: r.agency })}` }));
     if (r.note) name.append(element("small", r.note));
     const change = element("td", "", { class: "change" });
     const track = element("span", "", { class: "track" });
     const wide = 50 * Math.abs(r.percent) / widest;
     track.append(element("span", "", { class: "bar", style: `width:${wide}%;left:${r.percent < 0 ? 50 - wide : 50}%` }));
     change.append(element("span", `${signed(r.dollar, `$${Math.abs(r.dollar).toFixed(1)}`)} (${signed(r.percent, `${Math.abs(r.percent).toFixed(1)}%`)})`), track);
-    row.append(name, element("td", `$${r.enacted_2026.toFixed(1)}`), element("td", `$${r.request_2027.toFixed(1)}`), change);
+    const named = element("td", "");
+    named.append(element("a", cuts.filter(c => c.agency === r.agency).length, { href: `?${new URLSearchParams({ agency: r.agency })}#cuts` }));
+    row.append(name, element("td", `$${r.enacted_2026.toFixed(1)}`), element("td", `$${r.request_2027.toFixed(1)}`), change, ...(agency ? [] : [named]));
     table.append(row);
   }
   return table;
@@ -113,21 +129,35 @@ function headRow(names) {
   return row;
 }
 
-// Programs in an agency's own list. Amounts are printed in millions except where the agency gives none.
+// What the President's budget names for this agency.
+function cutSection(name) {
+  const box = element("section", "", { id: "cuts" });
+  box.append(element("h2", name === "Department of Veterans Affairs" ? "Cuts, restructuring and eliminations in the President\u2019s budget" : "Cuts and eliminations in the President\u2019s budget"));
+  const table = element("table", "", { class: "programs" });
+  table.append(headRow(["Named in the budget", "Cut"]));
+  for (const r of cuts.filter(c => c.agency === name)) {
+    const row = element("tr", "");
+    const item = element("th", "", { scope: "row" });
+    item.append(element("a", r.name, { href: `https://www.whitehouse.gov/wp-content/uploads/2026/04/budget_fy2027.pdf#page=${r.page}` }));
+    row.append(item, element("td", r.amount || "no total given"));
+    table.append(row);
+  }
+  box.append(table);
+  return box;
+}
+
+// Programs in the agency's own lists. Amounts are printed in millions except where the agency gives none.
 function eliminationSection(name) {
   const rows = eliminations.filter(r => documents.find(d => d.id === r.document).agency === name);
   const box = element("section", "", { id: "eliminations" });
-  box.append(element("h2", "Listed by the agency as proposed for elimination"));
-  if (!rows.length) {
-    box.append(element("p", "No list found in these documents."));
-    return box;
-  }
+  box.append(element("h2", "Programs the agency lists as proposed for elimination"));
   for (const id of [...new Set(rows.map(r => r.document))]) {
     const inList = rows.filter(r => r.document === id);
+    const list = element("details", "");
+    const summary = element("summary", documents.find(d => d.id === id).title);
+    summary.append(element("span", ` ${plural(inList.length, "program")}`, { class: "number" }));
     const table = element("table", "", { class: "programs" });
-    const caption = element("caption", "");
-    caption.append(pageLink(documents.find(d => d.id === id).title, id, inList[0].page), element("span", ` \u00b7 ${plural(inList.length, "program")}`));
-    table.append(caption, headRow(["Program", "FY 2026 enacted, millions"]));
+    table.append(headRow(["Program", "FY 2026 enacted, millions"]));
     let group = "";
     for (const r of inList) {
       if (r.group !== group) {
@@ -142,9 +172,10 @@ function eliminationSection(name) {
       row.append(program, element("td", r.enacted_2026_millions ? `$${Number(r.enacted_2026_millions).toLocaleString("en-US", { maximumFractionDigits: 3 })}` : "not given"));
       table.append(row);
     }
-    box.append(table);
+    list.append(summary, table);
+    box.append(list);
   }
-  return box;
+  return rows.length ? [box] : [];
 }
 
 function millions(number) {
@@ -155,8 +186,7 @@ function accountSection(name) {
   const box = element("section", "", { id: "accounts" });
   box.append(element("h2", "Budget accounts"));
   const table = element("table", "", { class: "accounts" });
-  const caption = element("caption", "All discretionary budget authority, millions. Includes emergency, disaster and infrastructure law funds, so FY 2026 can be far above an agency\u2019s base funding. Some accounts at $0 move to other accounts. \u00b7 ");
-  caption.append(element("a", "Public Budget Database", { href: "https://www.whitehouse.gov/wp-content/uploads/2026/04/budauth_fy2027.xlsx" }));
+  const caption = element("caption", "Millions. Includes emergency, disaster and infrastructure law money, so FY 2026 can be far above an agency\u2019s regular funding. Some accounts at $0 move to other accounts.");
   table.append(caption, headRow(["Account", "FY 2026", "FY 2027 request"]));
   let bureau = "";
   for (const r of accounts.filter(a => a.agency === name)) {
@@ -176,45 +206,42 @@ function accountSection(name) {
   return box;
 }
 
-// On the front page, where each agency's list is.
-function eliminationIndex() {
-  const box = element("section", "");
-  box.append(element("h2", "Listed by the agency as proposed for elimination"));
+function documentList(docs) {
   const list = element("ul", "", { class: "names" });
-  const agencyOf = r => documents.find(d => d.id === r.document).agency;
-  const listed = tally(eliminations.map(agencyOf));
-  for (const name of agencies.filter(a => listed[a])) {
+  for (const doc of docs) {
     const item = element("li", "");
-    item.append(element("a", name, { href: `?${new URLSearchParams({ agency: name })}#eliminations` }), element("span", ` ${plural(listed[name], "program")}`, { class: "number" }));
+    item.append(element("a", doc.title, { href: doc.url }), element("span", ` ${shortDate(doc.date)} \u00b7 ${doc.pages.toLocaleString()}\u00a0${doc.pages === 1 ? "p." : "pp."}`, { class: "number" }));
     list.append(item);
   }
-  box.append(list, element("p", `No list found: ${agencies.filter(a => !listed[a]).join(", ")}`, { class: "none" }));
-  return box;
+  return list;
 }
+
+const newestFirst = (a, b) => b.date.localeCompare(a.date);
 
 function browse() {
   const chosen = documents.filter(d => passes(d));
   drawFilters(documents, false);
   const names = agencies.filter(name => chosen.some(d => d.agency === name));
   const sections = names.map(name => {
-    const box = element("section", "");
-    const list = element("ul", "", { class: "names" });
-    for (const doc of chosen.filter(d => d.agency === name)) {
-      const item = element("li", "");
-      item.append(element("a", doc.title, { href: doc.url }), element("span", ` ${doc.pages.toLocaleString()}\u00a0${doc.pages === 1 ? "p." : "pp."}`, { class: "number" }));
-      list.append(item);
-    }
-    box.append(element("h2", name), list);
+    const box = element("section", "", { id: agency ? "documents" : "" });
+    const docs = chosen.filter(d => d.agency === name);
+    box.append(element("h2", agency ? "Documents" : name), documentList(age ? docs.sort(newestFirst) : docs));
     return box;
   });
   count.textContent = plural(chosen.length, "document");
-  // The table is for whole agencies, so a subcommittee or type that takes only part of one hides it.
-  if (subcommittee || type || !names.length) results.replaceChildren(...sections);
+  // The tables are for whole agencies, so a filter that takes only part of one hides them.
+  if (subcommittee || type || age || !names.length) results.replaceChildren(...sections);
   else if (agency) {
+    const own = eliminationSection(agency);
     const jump = element("p", "", { class: "jump" });
-    jump.append(element("a", "Proposed for elimination", { href: "#eliminations" }), element("a", "Budget accounts", { href: "#accounts" }));
-    results.replaceChildren(requestTable(names), jump, ...sections, eliminationSection(agency), accountSection(agency));
-  } else results.replaceChildren(requestTable(names), eliminationIndex(), ...sections);
+    for (const [text, id] of [["Cuts", "cuts"], ...(own.length ? [["Programs proposed for elimination", "eliminations"]] : []), ["Documents", "documents"], ["Budget accounts", "accounts"]])
+      jump.append(element("a", text, { href: `#${id}` }));
+    results.replaceChildren(requestTable(names), jump, cutSection(agency), ...own, ...sections, accountSection(agency));
+  } else {
+    const newest = element("section", "", { id: "newest" });
+    newest.append(element("h2", "Newest files"), documentList([...documents].sort(newestFirst).slice(0, 6)));
+    results.replaceChildren(requestTable(names), newest, ...sections);
+  }
   more.hidden = true;
 }
 
@@ -244,6 +271,7 @@ async function card({ doc, hits }) {
   const heading = element("h2", "");
   heading.append(element("a", doc.title, { href: doc.url }), element("span", plural(hits.length, "page"), { class: "number" }));
   const where = element("p", `${doc.agency} · `, { class: "where" });
+  where.append(`${shortDate(doc.date)} \u00b7 `);
   where.append(element("a", "saved copy", { href: doc.saved, "aria-label": `Saved copy of ${doc.title}` }));
   const rows = element("div", "");
   box.append(heading, where, rows);
@@ -269,7 +297,7 @@ async function showMore() {
 async function update() {
   const mine = ++turn;
   const query = q.value.trim();
-  const address = new URLSearchParams(Object.entries({ q: query, agency, subcommittee, type }).filter(([, value]) => value)).toString();
+  const address = new URLSearchParams(Object.entries({ q: query, agency, subcommittee, type, age }).filter(([, value]) => value)).toString();
   history.replaceState(null, "", address ? `?${address}` : location.pathname);
   if (!query) return browse();
   const found = (await pagesWithEvery(query)).map(hit => ({ hit, doc: byId[labels[hit.id][0]] }));

@@ -25,7 +25,7 @@ with sync_playwright() as p:
     page.wait_for_selector("section")
     page.screenshot(path=T + "/browse.png")
     # The dollar table against the budget's own text, read separately from requests.csv.
-    table = page.eval_on_selector_all("table tr", "x=>x.slice(1).map(r=>[r.querySelector('th').firstChild.textContent,...[...r.querySelectorAll('td')].map(d=>d.firstChild.textContent)])")
+    table = page.eval_on_selector_all("table tr", "x=>x.slice(1).map(r=>[r.querySelector('th a').textContent,...[...r.querySelectorAll('td')].map(d=>d.firstChild.textContent)])")
     print("dollar rows", len(table), table)
     for address, want in (("?subcommittee=Energy+and+Water", 2), ("?subcommittee=Agriculture", 47), ("?agency=Department+of+Labor", 30)):
         page.goto(SITE + address)

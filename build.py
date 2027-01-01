@@ -3,7 +3,7 @@
 requests.csv is Table S-3 of the FY 2027 Budget, base discretionary funding in billions.
 subcommittees.csv follows the House Appropriations Committee's jurisdiction list for the 119th Congress: one row for
 each agency and one for each document that goes to a different subcommittee.
-accounts.csv and eliminations.csv come from accounts.py and eliminations.py.
+accounts.csv, cuts.csv and eliminations.csv come from the scripts of the same names.
 names.csv gives a title or type where the agency's link text is missing or unclear, and the files left out, with the reason.
 A page that appears word for word in two of an agency's files is indexed once, in the shorter file.
 """
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import unicodedata
 from html import escape
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SAVED = "https://huggingface.co/datasets/abigailhaddad/budget-justifications/resolve/main/"
@@ -48,6 +49,12 @@ def add_subcommittees(docs):
         raise SystemExit(f"subcommittees.csv rows that match no document: {sorted(set(rows) - used)}")
 
 
+def file_date(path):
+    """When the PDF was last saved. Agency websites give a date too, but moving a file to a new site resets it."""
+    info = subprocess.run(["pdfinfo", "-isodates", path], capture_output=True, text=True, errors="replace", check=True).stdout
+    return max(re.findall(r"^(?:CreationDate|ModDate):\s+(\d{4}-\d\d-\d\d)", info, re.M))
+
+
 def documents():
     names = {row["id"]: row for row in read("names.csv")}
     docs = []
@@ -61,7 +68,7 @@ def documents():
         if len(title) < 4:
             raise SystemExit(f"{path.stem} needs a title in names.csv: {row['source_url']}")
         docs.append({"id": path.stem, "agency": row["agency"], "title": title, "type": name["type"] or "Justification",
-                     "url": row["source_url"], "saved": SAVED + row["file"], "pages": [clean_text(p) for p in saved["pages"]]})
+                     "url": row["source_url"], "saved": SAVED + row["file"], "file": row["file"], "pages": [clean_text(p) for p in saved["pages"]]})
     if names:
         raise SystemExit(f"names.csv has ids with no file: {sorted(names)}")
     add_subcommittees(docs)
@@ -122,6 +129,13 @@ def main():
     ids = {d["id"] for d in docs}
     if not {r["document"] for r in accounts if r["page"]} | {r["document"] for r in eliminations} <= ids:
         raise SystemExit("accounts.csv or eliminations.csv names a document that is not on the site")
+    for doc, date in zip(listing, ThreadPoolExecutor(8).map(lambda d: file_date("files/" + d["file"]), listing)):
+        doc["date"] = date
+        del doc["file"]
+    cuts = [{**row, "page": int(row["page"])} for row in read("cuts.csv")]
+    if {r["agency"] for r in cuts} != {d["agency"] for d in docs}:
+        raise SystemExit("cuts.csv and the documents do not cover the same agencies")
+    Path("site/cuts.json").write_text(json.dumps(cuts, ensure_ascii=False))
     Path("site/accounts.json").write_text(json.dumps(accounts))
     Path("site/eliminations.json").write_text(json.dumps(eliminations))
     Path("site/requests.json").write_text(json.dumps(requests))

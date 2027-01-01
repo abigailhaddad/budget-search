@@ -53,6 +53,9 @@ th small { display: block; color: var(--soft); font-size: 13px; font-weight: 400
 
 .group th { padding-top: 18px; color: var(--soft); font-size: 14px; }
 .programs td, .accounts td { white-space: nowrap; }
+summary { cursor: pointer; padding: 6px 0; font-weight: 500; }
+details table { margin-top: 4px; }
+footer { color: var(--soft); font-size: 14px; border-top: 1px solid var(--line); margin-top: 30px; padding: 14px 0; }
 .jump a { margin-right: 20px; }
 .none { color: var(--soft); font-size: 14px; }
 
