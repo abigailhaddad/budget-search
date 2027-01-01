@@ -7,18 +7,20 @@ const count = document.getElementById("count");
 const results = document.getElementById("results");
 const more = document.getElementById("more");
 
-const [documents, labels] = await Promise.all(["documents.json", "pages.json"].map(async name => {
+const [documents, labels, requests] = await Promise.all(["documents.json", "pages.json", "requests.json"].map(async name => {
   const response = await fetch(name);
   if (!response.ok) throw new Error(`${name} answered ${response.status}`);
   return response.json();
 }));
 const byId = Object.fromEntries(documents.map(d => [d.id, d]));
 const agencies = [...new Set(documents.map(d => d.agency))];
+const subcommittees = [...new Set(documents.map(d => d.subcommittee))].sort();
 const types = [...new Set(documents.map(d => d.type))].sort();
 
 const asked = new URLSearchParams(location.search);
 q.value = asked.get("q") || "";
 let agency = asked.get("agency") || "";
+let subcommittee = asked.get("subcommittee") || "";
 let type = asked.get("type") || "";
 let groups = [];  // the current search: one { doc, hits } for each document, most pages first
 let turn = 0;     // a slow earlier search must not overwrite a later one
@@ -48,23 +50,64 @@ function filterButton(name, number, widest, pressed, choose) {
   return button;
 }
 
+// Does a document pass the filters? Each list of filters counts what the other two let through, so skip names its own.
+function passes(doc, skip) {
+  return (skip === "agency" || !agency || doc.agency === agency)
+    && (skip === "subcommittee" || !subcommittee || doc.subcommittee === subcommittee)
+    && (skip === "type" || !type || doc.type === type);
+}
+
+// docs has one entry for each document when browsing and one for each matching page in a search.
 // Bars only for a search: the number of documents an agency splits its justification into means little.
-function drawFilters(agencyCounts, typeCounts, bars) {
-  const widest = bars ? Math.max(0, ...Object.values(agencyCounts)) : 0;
-  const order = bars ? [...agencies].sort((a, b) => (agencyCounts[b] || 0) - (agencyCounts[a] || 0)) : agencies;
+function drawFilters(docs, bars) {
+  const counts = name => tally(docs.filter(d => passes(d, name)).map(d => d[name]));
+  const inAgency = counts("agency");
+  const widest = bars ? Math.max(0, ...Object.values(inAgency)) : 0;
+  const order = bars ? [...agencies].sort((a, b) => (inAgency[b] || 0) - (inAgency[a] || 0)) : agencies;
   document.getElementById("agencies").replaceChildren(
-    ...order.map(name => filterButton(name, agencyCounts[name] || 0, widest, name === agency, value => { agency = value; })));
+    ...order.map(name => filterButton(name, inAgency[name] || 0, widest, name === agency, value => { agency = value; })));
+  const inSubcommittee = counts("subcommittee");
+  document.getElementById("subcommittees").replaceChildren(
+    ...subcommittees.map(name => filterButton(name, inSubcommittee[name] || 0, 0, name === subcommittee, value => { subcommittee = value; })));
+  const ofType = counts("type");
   document.getElementById("types").replaceChildren(
-    ...types.map(name => filterButton(name, typeCounts[name] || 0, 0, name === type, value => { type = value; })));
+    ...types.map(name => filterButton(name, ofType[name] || 0, 0, name === type, value => { type = value; })));
+}
+
+function signed(number, text) {
+  return `${number < 0 ? "\u2212" : "+"}${text}`;
+}
+
+// Base discretionary funding for each agency shown: FY 2026, the FY 2027 request and the change.
+function requestTable(names) {
+  const rows = requests.filter(r => names.includes(r.agency)).sort((a, b) => a.percent - b.percent);
+  const widest = Math.max(...requests.map(r => Math.abs(r.percent)));
+  const table = element("table", "");
+  const caption = element("caption", "Base discretionary funding, billions · ");
+  caption.append(element("a", "Table S\u20133", { href: "https://www.whitehouse.gov/wp-content/uploads/2026/04/budget_fy2027.pdf#page=83" }));
+  const head = element("tr", "");
+  for (const name of ["Agency", "FY 2026 enacted", "FY 2027 request", "Change"]) head.append(element("th", name, { scope: "col" }));
+  table.append(caption, head);
+  for (const r of rows) {
+    const row = element("tr", "");
+    const name = element("th", r.agency, { scope: "row" });
+    if (r.note) name.append(element("small", r.note));
+    const change = element("td", "", { class: "change" });
+    const track = element("span", "", { class: "track" });
+    const wide = 50 * Math.abs(r.percent) / widest;
+    track.append(element("span", "", { class: "bar", style: `width:${wide}%;left:${r.percent < 0 ? 50 - wide : 50}%` }));
+    change.append(element("span", `${signed(r.dollar, `$${Math.abs(r.dollar).toFixed(1)}`)} (${signed(r.percent, `${Math.abs(r.percent).toFixed(1)}%`)})`), track);
+    row.append(name, element("td", `$${r.enacted_2026.toFixed(1)}`), element("td", `$${r.request_2027.toFixed(1)}`), change);
+    table.append(row);
+  }
+  return table;
 }
 
 function browse() {
-  const inAgency = documents.filter(d => !agency || d.agency === agency);
-  const ofType = documents.filter(d => !type || d.type === type);
-  const chosen = inAgency.filter(d => !type || d.type === type);
-  drawFilters(tally(ofType.map(d => d.agency)), tally(inAgency.map(d => d.type)), false);
-  count.textContent = plural(chosen.length, "document");
-  results.replaceChildren(...agencies.filter(name => chosen.some(d => d.agency === name)).map(name => {
+  const chosen = documents.filter(d => passes(d));
+  drawFilters(documents, false);
+  const names = agencies.filter(name => chosen.some(d => d.agency === name));
+  const sections = names.map(name => {
     const box = element("section", "");
     const list = element("ul", "", { class: "names" });
     for (const doc of chosen.filter(d => d.agency === name)) {
@@ -74,7 +117,10 @@ function browse() {
     }
     box.append(element("h2", name), list);
     return box;
-  }));
+  });
+  count.textContent = plural(chosen.length, "document");
+  // The table is for whole agencies, so a subcommittee or type that takes only part of one hides it.
+  results.replaceChildren(...(subcommittee || type || !names.length ? [] : [requestTable(names)]), ...sections);
   more.hidden = true;
 }
 
@@ -128,18 +174,16 @@ async function showMore() {
 async function update() {
   const mine = ++turn;
   const query = q.value.trim();
-  const address = new URLSearchParams(Object.entries({ q: query, agency, type }).filter(([, value]) => value)).toString();
+  const address = new URLSearchParams(Object.entries({ q: query, agency, subcommittee, type }).filter(([, value]) => value)).toString();
   history.replaceState(null, "", address ? `?${address}` : location.pathname);
   if (!query) return browse();
   const found = (await pagesWithEvery(query)).map(hit => ({ hit, doc: byId[labels[hit.id][0]] }));
   if (mine !== turn) return;
-  const inAgency = found.filter(({ doc }) => !agency || doc.agency === agency);
-  const ofType = found.filter(({ doc }) => !type || doc.type === type);
-  const chosen = inAgency.filter(({ doc }) => !type || doc.type === type);
+  const chosen = found.filter(({ doc }) => passes(doc));
   const perDocument = new Map();
   for (const { hit, doc } of chosen) perDocument.set(doc, [...(perDocument.get(doc) || []), hit]);
   groups = [...perDocument].map(([doc, hits]) => ({ doc, hits })).sort((a, b) => b.hits.length - a.hits.length);
-  drawFilters(tally(ofType.map(({ doc }) => doc.agency)), tally(inAgency.map(({ doc }) => doc.type)), true);
+  drawFilters(found.map(({ doc }) => doc), true);
   count.textContent = `${plural(chosen.length, "page")} in ${plural(groups.length, "document")}`;
   results.replaceChildren();
   more.hidden = true;

@@ -24,6 +24,14 @@ with sync_playwright() as p:
     page.goto(SITE)
     page.wait_for_selector("section")
     page.screenshot(path=T + "/browse.png")
+    # The dollar table against the budget's own text, read separately from requests.csv.
+    table = page.eval_on_selector_all("table tr", "x=>x.slice(1).map(r=>[r.querySelector('th').firstChild.textContent,...[...r.querySelectorAll('td')].map(d=>d.firstChild.textContent)])")
+    print("dollar rows", len(table), table)
+    for address, want in (("?subcommittee=Energy+and+Water", 2), ("?subcommittee=Agriculture", 47), ("?agency=Department+of+Labor", 30)):
+        page.goto(SITE + address)
+        page.wait_for_selector("section")
+        shown = page.locator(".names li").count()
+        print("ok " if shown == want == number(page.inner_text("#count")) else "BAD", address, shown)
     for q, want in brute.items():
         start = time.time()
         page.goto(SITE + "?q=" + quote(q))

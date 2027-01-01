@@ -1,5 +1,8 @@
 """Build the search index and the document list from text/. Each PDF page is one search record.
 
+requests.csv is Table S-3 of the FY 2027 Budget, base discretionary funding in billions.
+subcommittees.csv follows the House Appropriations Committee's jurisdiction list for the 119th Congress: one row for
+each agency and one for each document that goes to a different subcommittee.
 names.csv gives a title or type where the agency's link text is missing or unclear, and the files left out, with the reason.
 A page that appears word for word in two of an agency's files is indexed once, in the shorter file.
 """
@@ -28,8 +31,24 @@ def clean_text(page):
     return " ".join(re.sub(r"(?:\.\s?){4,}", " ", unicodedata.normalize("NFKC", page)).split())
 
 
+def read(name):
+    with open(name, newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def add_subcommittees(docs):
+    rows = {(row["agency"], row["document"]): row["subcommittee"] for row in read("subcommittees.csv")}
+    used = set()
+    for doc in docs:
+        key = (doc["agency"], doc["title"]) if (doc["agency"], doc["title"]) in rows else (doc["agency"], "")
+        doc["subcommittee"] = rows[key]
+        used.add(key)
+    if set(rows) != used:
+        raise SystemExit(f"subcommittees.csv rows that match no document: {sorted(set(rows) - used)}")
+
+
 def documents():
-    names = {row["id"]: row for row in csv.DictReader(open("names.csv", newline=""))}
+    names = {row["id"]: row for row in read("names.csv")}
     docs = []
     for path in sorted(Path("text").glob("*.json")):
         saved = json.loads(path.read_text())
@@ -44,6 +63,7 @@ def documents():
                      "url": row["source_url"], "saved": SAVED + row["file"], "pages": [clean_text(p) for p in saved["pages"]]})
     if names:
         raise SystemExit(f"names.csv has ids with no file: {sorted(names)}")
+    add_subcommittees(docs)
     return docs
 
 
@@ -92,6 +112,11 @@ def main():
     docs = documents()
     count = write_index(docs)
     listing = sorted(({**d, "pages": len(d["pages"])} for d in docs), key=lambda d: (d["agency"], d["title"]))
+    numbers = ["enacted_2026", "request_2027", "dollar", "percent"]
+    requests = [{**row, **{n: float(row[n]) for n in numbers}} for row in read("requests.csv")]
+    if {r["agency"] for r in requests} != {d["agency"] for d in docs}:
+        raise SystemExit("requests.csv and the documents do not cover the same agencies")
+    Path("site/requests.json").write_text(json.dumps(requests))
     Path("site/documents.json").write_text(json.dumps(listing, ensure_ascii=False))
     labels = page_labels()
     if len(labels) != count:
