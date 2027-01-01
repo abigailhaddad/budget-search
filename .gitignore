@@ -5,3 +5,4 @@ html/
 myenv/
 __pycache__/
 node_modules/
+site/pages.json

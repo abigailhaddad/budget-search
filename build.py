@@ -4,6 +4,7 @@ names.csv gives a title or type where the agency's link text is missing or uncle
 A page that appears word for word in two of an agency's files is indexed once, in the shorter file.
 """
 import csv
+import gzip
 import json
 import re
 import shutil
@@ -78,11 +79,24 @@ def write_index(docs):
     return count
 
 
+def page_labels():
+    """Which document and page each indexed record is, so results can be grouped without opening every record."""
+    labels = {}
+    for path in Path("site/pagefind/fragment").glob("*.pf_fragment"):
+        meta = json.loads(gzip.decompress(path.read_bytes()).removeprefix(b"pagefind_dcd"))["meta"]
+        labels[path.stem] = [meta["doc"], int(meta["page"])]
+    return labels
+
+
 def main():
     docs = documents()
     count = write_index(docs)
     listing = sorted(({**d, "pages": len(d["pages"])} for d in docs), key=lambda d: (d["agency"], d["title"]))
     Path("site/documents.json").write_text(json.dumps(listing, ensure_ascii=False))
+    labels = page_labels()
+    if len(labels) != count:
+        raise SystemExit(f"{count} pages written but {len(labels)} in the index")
+    Path("site/pages.json").write_text(json.dumps(labels, separators=(",", ":")))
     print(f"{len(docs)} documents, {sum(len(d['pages']) for d in docs)} pages, {count} indexed")
 
 
