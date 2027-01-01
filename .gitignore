@@ -1,0 +1,7 @@
+files/
+text/
+site/pagefind/
+html/
+myenv/
+__pycache__/
+node_modules/

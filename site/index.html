@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FY 2027 Budget Justifications</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><a href="./">FY 2027 Budget Justifications</a></h1>
+  <form id="form" role="search">
+    <input id="q" type="search" placeholder="Search" aria-label="Search" autocomplete="off" autofocus>
+    <select id="agency" aria-label="Agency"></select>
+    <select id="type" aria-label="Document type"></select>
+  </form>
+</header>
+<main>
+  <p id="count" role="status"></p>
+  <div id="results"></div>
+  <button id="more" type="button" hidden>More</button>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,90 @@
+"""Build the search index and the document list from text/. Each PDF page is one search record.
+
+names.csv gives a title or type where the agency's link text is missing or unclear, and the files left out, with the reason.
+A page that appears word for word in two of an agency's files is indexed once, in the shorter file.
+"""
+import csv
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+from html import escape
+from pathlib import Path
+
+SAVED = "https://huggingface.co/datasets/abigailhaddad/budget-justifications/resolve/main/"
+
+
+def clean_title(title):
+    title = re.sub(r"\s*\((?:pdf|PDF)[^)]*\)\s*$", "", title)
+    title = re.sub(r"^EPA FY 2027 CJ: Tab \d+ - ", "", title)
+    return re.sub(r"^(?:FY ?\d+|2027)\s+(?:[–-]\s*)?", "", title).strip()
+
+
+def clean_text(page):
+    """Ligatures become letters, and the dot leaders of a table of contents go."""
+    return " ".join(re.sub(r"(?:\.\s?){4,}", " ", unicodedata.normalize("NFKC", page)).split())
+
+
+def documents():
+    names = {row["id"]: row for row in csv.DictReader(open("names.csv", newline=""))}
+    docs = []
+    for path in sorted(Path("text").glob("*.json")):
+        saved = json.loads(path.read_text())
+        row, name = saved["row"], names.pop(path.stem, {"title": "", "type": ""})
+        if name["type"].startswith("skip"):
+            print("left out:", row["agency"], row["source_url"], name["type"])
+            continue
+        title = name["title"] or clean_title(row["title"])
+        if len(title) < 4:
+            raise SystemExit(f"{path.stem} needs a title in names.csv: {row['source_url']}")
+        docs.append({"id": path.stem, "agency": row["agency"], "title": title, "type": name["type"] or "Justification",
+                     "url": row["source_url"], "saved": SAVED + row["file"], "pages": [clean_text(p) for p in saved["pages"]]})
+    if names:
+        raise SystemExit(f"names.csv has ids with no file: {sorted(names)}")
+    return docs
+
+
+def records(docs):
+    """(document, page number, text) for every page with text, each text once per agency."""
+    seen = set()
+    for doc in sorted(docs, key=lambda d: (len(d["pages"]), d["id"])):
+        for number, text in enumerate(doc["pages"], 1):
+            if len(text) > 20 and (doc["agency"], text) not in seen:
+                seen.add((doc["agency"], text))
+                yield doc, number, text
+
+
+def write_index(docs):
+    """Write one small HTML file per page for Pagefind to read in bulk, then index them.
+
+    Keeping "&" stops R&D from matching RD, which is Rural Development."""
+    shutil.rmtree("html", ignore_errors=True)
+    count = 0
+    for doc, number, text in records(docs):
+        folder = Path("html") / doc["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{number}.html").write_text(
+            f"""<html lang="en"><body data-pagefind-body>"""
+            f"""<i data-pagefind-meta="doc[content]" content="{doc['id']}"></i><i data-pagefind-meta="page[content]" content="{number}"></i>"""
+            f"""<i data-pagefind-filter="agency[content]" content="{escape(doc['agency'])}"></i>"""
+            f"""<i data-pagefind-filter="type[content]" content="{escape(doc['type'])}"></i>"""
+            f"<p>{escape(text)}</p></body></html>")
+        count += 1
+    shutil.rmtree("site/pagefind", ignore_errors=True)
+    subprocess.run([sys.executable, "-m", "pagefind", "--site", "html", "--output-path", "site/pagefind",
+                    "--include-characters", "&"], check=True)
+    return count
+
+
+def main():
+    docs = documents()
+    count = write_index(docs)
+    listing = sorted(({**d, "pages": len(d["pages"])} for d in docs), key=lambda d: (d["agency"], d["title"]))
+    Path("site/documents.json").write_text(json.dumps(listing, ensure_ascii=False))
+    print(f"{len(docs)} documents, {sum(len(d['pages']) for d in docs)} pages, {count} indexed")
+
+
+if __name__ == "__main__":
+    main()
